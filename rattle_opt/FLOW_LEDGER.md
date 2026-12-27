@@ -37,3 +37,36 @@
   - `large_1024x800`: `79.312 ms` -> `50.750 ms` (`1.433x` paired median, `diff=18`)
   - Small teapot triangles regressed under unconditional `inv_dw` divisions (`0.43x`), so the production patch keeps the fast full-bbox path (zero extra divisions!) for `area < 128` and uses the hoisted `inv_dw` half-space span clipper only for `area >= 128`.
 - **Final production patch measurements:** To be appended after Step 3 verification.
+
+## Final Production Backport (`perf/triangle-rasterizer-loop` @ `20d3ba2`)
+- **Changed file:** `src/rasterizer/triangles.rs` only (zero `rattle_opt/` leakage, `#![no_std]` + `micromath` compatible, 0 new warnings).
+- **Changes:**
+  - Replaced `weights_at([1000.0, 0.0]) * (1.0 / 1000.0)` finite-difference derivatives with exact columns of `coords_to_weights`.
+  - Split scanline rasterization into 3 area tiers: `<128` (full bbox, `row_w` stepping, zero extra divisions), `128..1024` (vertex-Y-sorted scanline bounds with hoisted edge slopes), and `>=1024` (hoisted `inv_dw0/1/2` half-space `clip_edge_span` + exact boundary shrink + branchless interior loop with linear `z = z_s + dz_dx * i`).
+  - Reused `(w_hom, w_unbalanced)` inside `get_v_data` when `(px, py) == (x as f32, y as f32)` (the `msaa_level == 0` path in `src/pipeline.rs:542`).
+  - Removed dead helpers `mat3_mul_vec3` and `lerp`; added 5 deterministic unit tests (all pass under default `par` and `--no-default-features --features image`).
+- **Pre-existing upstream bugs noted (out of scope):**
+  - `src/pipeline.rs:329-330`: `needed_threads = (tgt_size[1] / group_rows).min(threads)` evaluates to `0` on small buffers (e.g. `64x64`), silently skipping rendering under default `par` feature.
+  - `src/sampler/linear.rs:33-40`: uses `x.fract()`/`y.fract()` directly on UV inputs (negative indices/weights for negative UVs).
+- **Final paired interleaved benchmarks (unmodified `upstream/master` vs `20d3ba2`, single-threaded `--no-default-features --features image`, `rustc 1.101.0`, `opt-level=3`, AMD Ryzen 9 7900X3D, 21-25 rounds):**
+  - **CPU-10 (uncontended):**
+    - `flat_unit_640x480`: `12.160 ms -> 9.060 ms` (`1.353x`, q25=`1.300x` q75=`1.395x`), `color_diff=0/307200`
+    - `large_tris_640x480`: `10.024 ms -> 7.082 ms` (`1.303x`, q25=`1.259x` q75=`1.441x`), `color_diff=5/307200 (max_ch=1)`
+    - `large_tris_1024x800`: `37.944 ms -> 29.330 ms` (`1.264x`, q25=`1.238x` q75=`1.292x`), `color_diff=23/819200 (max_ch=255)`
+    - `small_4096_640x480`: `2.213 ms -> 1.921 ms` (`1.160x`, q25=`1.046x` q75=`1.195x`), `color_diff=1432/307200 (max_ch=226)`
+    - `teapot_shadow_512x512`: `0.997 ms -> 0.976 ms` (`1.029x`, q25=`1.003x` q75=`1.045x`)
+    - `teapot_full_640x480`: `6.843 ms -> 6.686 ms` (`0.998x`, q25=`0.971x` q75=`1.038x`)
+  - **CPU-0 (under concurrent load avg ~20):**
+    - `flat_unit_640x480`: `43.575 ms -> 39.015 ms` (`1.207x`)
+    - `large_tris_640x480`: `36.159 ms -> 31.697 ms` (`1.222x`)
+    - `large_tris_1024x800`: `102.178 ms -> 70.975 ms` (`1.246x`)
+    - `small_4096_640x480`: `14.389 ms -> 10.424 ms` (`1.016x`)
+    - `teapot_shadow_512x512`: `5.034 ms -> 7.032 ms` (`0.609x`, q25=`0.090x` q75=`8.580x` contention noise)
+    - `teapot_full_640x480`: `30.520 ms -> 30.862 ms` (`1.105x`)
+- **Native verification:**
+  - `cargo test --lib -j2`: 5 passed, 0 failed
+  - `cargo test --no-default-features --features image --lib -j2`: 5 passed, 0 failed
+  - `cargo check --no-default-features --features micromath -j2`: clean (1 pre-existing deprecation warning)
+  - `cargo clippy --lib -j2`: 0 new warnings in `src/rasterizer/triangles.rs`
+  - `cargo fmt --check`: clean
+  - Planted-bug checks: 3/3 refused (`clip_edge_span` sign flip, dropped `dz_dx`, swapped `coords_to_weights` column)
