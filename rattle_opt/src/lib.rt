@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge exporting proved `euc_base` and `euc_opt` kernels for direct FFI parity
+//! and benchmarking (`libeuc_rattle.so`).
+
+use euc_base::{bary_eval_batch_base, scanline_x_bounds_batch_base};
+use euc_opt::{bary_eval_batch_opt, scanline_x_bounds_batch_opt};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn euc_bary_eval_base(
+    wh0: &[f32], wh1: &[f32], wh2: &[f32],
+    z0: f32, z1: f32, z2: f32,
+    inside_out: &mut [u32],
+    z_out: &mut [f32],
+    pw0_out: &mut [f32],
+    pw1_out: &mut [f32],
+    pw2_out: &mut [f32],
+)
+    requires {
+        (length wh1.now ≡ length wh0.now)
+        × (length wh2.now ≡ length wh0.now)
+        × (length inside_out.old ≡ length wh0.now)
+        × (length z_out.old ≡ length wh0.now)
+        × (length pw0_out.old ≡ length wh0.now)
+        × (length pw1_out.old ≡ length wh0.now)
+        × (length pw2_out.old ≡ length wh0.now)
+    }
+{
+    bary_eval_batch_base(wh0, wh1, wh2, z0, z1, z2, inside_out, z_out, pw0_out, pw1_out, pw2_out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn euc_bary_eval_opt(
+    wh0: &[f32], wh1: &[f32], wh2: &[f32],
+    z0: f32, z1: f32, z2: f32,
+    inside_out: &mut [u32],
+    z_out: &mut [f32],
+    pw0_out: &mut [f32],
+    pw1_out: &mut [f32],
+    pw2_out: &mut [f32],
+)
+    requires {
+        (length wh1.now ≡ length wh0.now)
+        × (length wh2.now ≡ length wh0.now)
+        × (length inside_out.old ≡ length wh0.now)
+        × (length z_out.old ≡ length wh0.now)
+        × (length pw0_out.old ≡ length wh0.now)
+        × (length pw1_out.old ≡ length wh0.now)
+        × (length pw2_out.old ≡ length wh0.now)
+    }
+{
+    bary_eval_batch_opt(wh0, wh1, wh2, z0, z1, z2, inside_out, z_out, pw0_out, pw1_out, pw2_out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn euc_scanline_x_bounds_base(
+    ys: &[f32],
+    a0: f32, a1: f32, b0: f32, b1: f32,
+    slope_ac: f32, slope_ab: f32, slope_bc: f32,
+    lo_out: &mut [f32],
+    hi_out: &mut [f32],
+)
+    requires {
+        (length lo_out.old ≡ length ys.now)
+        × (length hi_out.old ≡ length ys.now)
+    }
+{
+    scanline_x_bounds_batch_base(ys, a0, a1, b0, b1, slope_ac, slope_ab, slope_bc, lo_out, hi_out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn euc_scanline_x_bounds_opt(
+    ys: &[f32],
+    a0: f32, a1: f32, b0: f32, b1: f32,
+    slope_ac: f32, slope_ab: f32, slope_bc: f32,
+    lo_out: &mut [f32],
+    hi_out: &mut [f32],
+)
+    requires {
+        (length lo_out.old ≡ length ys.now)
+        × (length hi_out.old ≡ length ys.now)
+    }
+{
+    scanline_x_bounds_batch_opt(ys, a0, a1, b0, b1, slope_ac, slope_ab, slope_bc, lo_out, hi_out);
+}

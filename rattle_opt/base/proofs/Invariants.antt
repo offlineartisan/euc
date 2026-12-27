@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: Apache-2.0 OR MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.euc_base.crate.given use
+    bary_eval_batch_base-given,
+    scanline_x_bounds_batch_base-given
+from Rattle.euc_base.specs use
+    bary_eval32, canonicalize, clane_f32, lane_f32, scanline_x_bounds32
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub bary_eval_batch_base {𝓁} : bary_eval_batch_base-given {𝓁, _}
+bary_eval_batch_base = record {
+  bary_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.inside_out.old ≡ now.n)
+      × (length now.z_out.old ≡ now.n)
+      × (length now.pw0_out.old ≡ now.n)
+      × (length now.pw1_out.old ≡ now.n)
+      × (length now.pw2_out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          let r = bary_eval32
+              (lane_f32 now.wh0.now k) (lane_f32 now.wh1.now k) (lane_f32 now.wh2.now k)
+              now.z0 now.z1 now.z2 in
+          (get_or now.inside_out.old k 0 ≡ r.5)
+          × (clane_f32 now.z_out.old k ≡ r.1)
+          × (clane_f32 now.pw0_out.old k ≡ canonicalize r.2)
+          × (clane_f32 now.pw1_out.old k ≡ canonicalize r.3)
+          × (clane_f32 now.pw2_out.old k ≡ canonicalize r.4));
+  bary_base-measure = λ now. now.n - now.i;
+}
+
+abbrev pub scanline_x_bounds_batch_base {𝓁} : scanline_x_bounds_batch_base-given {𝓁, _}
+scanline_x_bounds_batch_base = record {
+  edge_base = λ now.
+      (now.i ≤ now.n)
+      × (length now.lo_out.old ≡ now.n)
+      × (length now.hi_out.old ≡ now.n)
+      × ((k : ℕ) → k < now.i →
+          let r = scanline_x_bounds32
+              now.a0 now.a1 now.b0 now.b1 now.slope_ac now.slope_ab now.slope_bc
+              (lane_f32 now.ys.now k) in
+          (clane_f32 now.lo_out.old k ≡ canonicalize r.0)
+          × (clane_f32 now.hi_out.old k ≡ canonicalize r.1));
+  edge_base-measure = λ now. now.n - now.i;
+}

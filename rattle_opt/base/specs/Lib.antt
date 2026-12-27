@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0 OR MIT
+-- Specifications for zesterer/euc triangle rasterizer kernels (Regime B + exact Q identities).
+-- Re-exports shared primitives from `@rattle_dsp_proofs//dsp_core` without duplication.
+
+from Prim.Native.Nat use ℕ
+pub from Rattle.dsp_core.specs.Dot use dot3_fma32, dot3_q
+pub from Rattle.dsp_core.specs.Geom use robust_max_spec, robust_min_spec
+pub from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32, zero32
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use le, lt
+pub from RattleIeee.Float use Float, binary32, canonicalize
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Bool use Bool, cond, ◌&&◌
+
+abbrev pub one32 : Float
+one32 = of_bits binary32 0x3f800000
+
+-- Unbalanced third homogeneous barycentric coordinate: w2 = wh2 - wh0 - wh1
+-- Matches `src/rasterizer/triangles.rs:264`.
+abbrev pub bary_w2_32 : Float → Float → Float → Float
+bary_w2_32 wh0 wh1 wh2 = sub binary32 (sub binary32 wh2 wh0) wh1
+
+-- Inside-triangle coverage flag: wh0 >= 0 && wh1 >= 0 && w2 >= 0
+abbrev pub bary_inside_flag : Float → Float → Float → ℕ
+bary_inside_flag wh0 wh1 w2 =
+    let ok = (le zero32 wh0 && le zero32 wh1) && le zero32 w2 in
+    cond ok 1 0
+
+-- Homogeneous barycentric evaluation (inside flag, depth z via dsp_core::dot3_fma32,
+-- and perspective-correct weights pw0, pw1, pw2 via r = 1.0 / wh2).
+abbrev pub bary_eval32 :
+    Float → Float → Float → Float → Float → Float →
+    Float × Float × Float × Float × Float × ℕ
+bary_eval32 wh0 wh1 wh2 z0 z1 z2 =
+    let w2 = bary_w2_32 wh0 wh1 wh2 in
+    let flag = bary_inside_flag wh0 wh1 w2 in
+    let z = dot3_fma32 z0 z1 z2 wh0 wh1 w2 in
+    let r = div binary32 one32 wh2 in
+    let pw0 = mul binary32 wh0 r in
+    let pw1 = mul binary32 wh1 r in
+    let pw2 = mul binary32 w2 r in
+    (w2, z, pw0, pw1, pw2, flag)
+
+-- Hoisted scanline edge x-intersection: a0 + (y - a1) * slope
+abbrev pub edge_x32 : Float → Float → Float → Float → Float
+edge_x32 a0 a1 slope y = add binary32 a0 (mul binary32 (sub binary32 y a1) slope)
+
+-- Scanline row x-bounds [min(ac, side), max(ac, side)] where side is ab if y < b1 else bc.
+abbrev pub scanline_x_bounds32 :
+    Float → Float → Float → Float → Float → Float → Float → Float →
+    Float × Float
+scanline_x_bounds32 a0 a1 b0 b1 slope_ac slope_ab slope_bc y =
+    let ac = edge_x32 a0 a1 slope_ac y in
+    let side = cond (lt y b1) (edge_x32 a0 a1 slope_ab y) (edge_x32 b0 b1 slope_bc y) in
+    (robust_min_spec side ac, robust_max_spec side ac)
+
+-- Exact rational helpers for rasterizer algebraic identities.
+abbrev pub mat_col_eval_q :
+    ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+mat_col_eval_q m00 m01 m02 m10 m11 m12 m20 m21 m22 x y =
+    (m00 *ℚ x +ℚ m01 *ℚ y) +ℚ m02

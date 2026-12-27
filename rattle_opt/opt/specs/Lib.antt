@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: Apache-2.0 OR MIT
+-- Re-export all specifications from `euc_base` (which re-exports `dsp_core`) — zero duplicates.
+
+pub from Rattle.euc_base.specs use
+    Float, bary_eval32, bary_inside_flag, bary_w2_32, binary32, canonicalize, clane_f32,
+    dot3_fma32, dot3_q, edge_x32, lane_f32, one32, robust_max_spec, robust_min_spec,
+    scanline_x_bounds32, zero32

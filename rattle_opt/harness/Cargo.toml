@@ -1,0 +1,19 @@
+[package]
+name = "euc_bench"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["euc-default"]
+euc-default = ["euc/par"]
+euc-seq = []
+
+[dependencies]
+euc = { path = "../..", default-features = false, features = ["image"] }
+vek = { version = "0.17", default-features = false, features = ["rgba"] }
+wavefront = "0.2"
+derive_more = "0.99"
+
+[profile.release]
+opt-level = 3
+debug = false

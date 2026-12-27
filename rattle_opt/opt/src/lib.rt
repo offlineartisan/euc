@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) AVX2 `f32x8` kernels
+//! for `zesterer/euc`'s scanline triangle rasterizer, proved 0-ULP bit-exact (canonicalized NaN
+//! payload) against `euc_base` specifications and reusing `@rattle_dsp_proofs//dsp_core`.
+
+use core::simd::prelude::*;
+use dsp_core::{dot3_fma_f32x8, load_f32x8, store_f32x8, store_u32x8};
+use euc_base::{bary_eval_f32_scalar, scanline_x_bounds_f32_scalar};
+
+ghost { from native.List use get_or };
+
+#[inline(always)]
+pub fn robust_min_f32x8(a: f32x8, b: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.lane_f32 result l ≡ specs.robust_min_spec (specs.lane_f32 a l) (specs.lane_f32 b l)
+    }
+{
+    a.simd_lt(b).select(a, b)
+}
+
+#[inline(always)]
+pub fn robust_max_f32x8(a: f32x8, b: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.lane_f32 result l ≡ specs.robust_max_spec (specs.lane_f32 a l) (specs.lane_f32 b l)
+    }
+{
+    b.simd_lt(a).select(a, b)
+}
+
+#[inline(always)]
+fn bary_eval_f32x8(
+    wh0: f32x8, wh1: f32x8, wh2: f32x8,
+    vz0: f32x8, vz1: f32x8, vz2: f32x8,
+    vzero: f32x8, vone: f32x8,
+    u_one: u32x8, u_zero: u32x8,
+) -> (u32x8, f32x8, f32x8, f32x8, f32x8)
+    requires {
+        ((l : ℕ) → l < 8 → specs.lane_f32 vzero l ≡ specs.zero32)
+        × ((l : ℕ) → l < 8 → specs.lane_f32 vone l ≡ specs.one32)
+        × ((l : ℕ) → l < 8 → get_or u_one l 0 ≡ 1)
+        × ((l : ℕ) → l < 8 → get_or u_zero l 0 ≡ 0)
+    }
+    ensures {
+        (l : ℕ) → l < 8 →
+            let r = specs.bary_eval32
+                (specs.lane_f32 wh0 l) (specs.lane_f32 wh1 l) (specs.lane_f32 wh2 l)
+                (specs.lane_f32 vz0 l) (specs.lane_f32 vz1 l) (specs.lane_f32 vz2 l) in
+            (get_or result.0 l 0 ≡ r.5)
+            × (specs.clane_f32 result.1 l ≡ r.1)
+            × (specs.clane_f32 result.2 l ≡ specs.canonicalize r.2)
+            × (specs.clane_f32 result.3 l ≡ specs.canonicalize r.3)
+            × (specs.clane_f32 result.4 l ≡ specs.canonicalize r.4)
+    }
+{
+    let w2 = (wh2 - wh0) - wh1;
+    let m0 = vzero.simd_le(wh0) & vzero.simd_le(wh1);
+    let m1 = m0 & vzero.simd_le(w2);
+    let inside = m1.select(u_one, u_zero);
+    let z = dot3_fma_f32x8(vz0, vz1, vz2, wh0, wh1, w2);
+    let inv_w = vone / wh2;
+    let pw0 = wh0 * inv_w;
+    let pw1 = wh1 * inv_w;
+    let pw2 = w2 * inv_w;
+    (inside, z, pw0, pw1, pw2)
+}
+
+#[inline(never)]
+pub fn bary_eval_batch_opt(
+    wh0: &[f32], wh1: &[f32], wh2: &[f32],
+    z0: f32, z1: f32, z2: f32,
+    inside_out: &mut [u32],
+    z_out: &mut [f32],
+    pw0_out: &mut [f32],
+    pw1_out: &mut [f32],
+    pw2_out: &mut [f32],
+)
+    requires {
+        (length wh1.now ≡ length wh0.now)
+        × (length wh2.now ≡ length wh0.now)
+        × (length inside_out.old ≡ length wh0.now)
+        × (length z_out.old ≡ length wh0.now)
+        × (length pw0_out.old ≡ length wh0.now)
+        × (length pw1_out.old ≡ length wh0.now)
+        × (length pw2_out.old ≡ length wh0.now)
+    }
+    ensures len_i { length inside_out.new ≡ length wh0.now }
+    ensures len_z { length z_out.new ≡ length wh0.now }
+    ensures len_p0 { length pw0_out.new ≡ length wh0.now }
+    ensures len_p1 { length pw1_out.new ≡ length wh0.now }
+    ensures len_p2 { length pw2_out.new ≡ length wh0.now }
+    ensures elems {
+        (k : ℕ) → k < length wh0.now →
+            let r = specs.bary_eval32
+                (specs.lane_f32 wh0.now k) (specs.lane_f32 wh1.now k) (specs.lane_f32 wh2.now k)
+                z0 z1 z2 in
+            (get_or inside_out.new k 0 ≡ r.5)
+            × (specs.clane_f32 z_out.new k ≡ r.1)
+            × (specs.clane_f32 pw0_out.new k ≡ specs.canonicalize r.2)
+            × (specs.clane_f32 pw1_out.new k ≡ specs.canonicalize r.3)
+            × (specs.clane_f32 pw2_out.new k ≡ specs.canonicalize r.4)
+    }
+{
+    let n = wh0.len();
+    let vz0 = f32x8::splat(z0);
+    let vz1 = f32x8::splat(z1);
+    let vz2 = f32x8::splat(z2);
+    let vzero = f32x8::splat(0.0_f32);
+    let vone = f32x8::splat(1.0_f32);
+    let u_one = u32x8::splat(1u32);
+    let u_zero = u32x8::splat(0u32);
+    let mut i: usize = 0;
+    'bary_opt_main: while i + 8 <= n {
+        let (vi, vz, vp0, vp1, vp2) = bary_eval_f32x8(
+            load_f32x8(wh0, i), load_f32x8(wh1, i), load_f32x8(wh2, i),
+            vz0, vz1, vz2, vzero, vone, u_one, u_zero,
+        );
+        store_u32x8(inside_out, i, vi);
+        store_f32x8(z_out, i, vz);
+        store_f32x8(pw0_out, i, vp0);
+        store_f32x8(pw1_out, i, vp1);
+        store_f32x8(pw2_out, i, vp2);
+        i += 8;
+    }
+    'bary_opt_tail: while i < n {
+        let (flag, z, pw0, pw1, pw2) = bary_eval_f32_scalar(
+            wh0[i], wh1[i], wh2[i], z0, z1, z2,
+        );
+        inside_out[i] = flag;
+        z_out[i] = z;
+        pw0_out[i] = pw0;
+        pw1_out[i] = pw1;
+        pw2_out[i] = pw2;
+        i += 1;
+    }
+}
+
+#[inline(always)]
+fn scanline_x_bounds_f32x8(
+    va0: f32x8, va1: f32x8, vb0: f32x8, vb1: f32x8,
+    vs_ac: f32x8, vs_ab: f32x8, vs_bc: f32x8,
+    vy: f32x8,
+) -> (f32x8, f32x8)
+    ensures {
+        (l : ℕ) → l < 8 →
+            let r = specs.scanline_x_bounds32
+                (specs.lane_f32 va0 l) (specs.lane_f32 va1 l)
+                (specs.lane_f32 vb0 l) (specs.lane_f32 vb1 l)
+                (specs.lane_f32 vs_ac l) (specs.lane_f32 vs_ab l) (specs.lane_f32 vs_bc l)
+                (specs.lane_f32 vy l) in
+            (specs.clane_f32 result.0 l ≡ specs.canonicalize r.0)
+            × (specs.clane_f32 result.1 l ≡ specs.canonicalize r.1)
+    }
+{
+    let vac = va0 + (vy - va1) * vs_ac;
+    let vab = va0 + (vy - va1) * vs_ab;
+    let vbc = vb0 + (vy - vb1) * vs_bc;
+    let vside = vy.simd_lt(vb1).select(vab, vbc);
+    (robust_min_f32x8(vside, vac), robust_max_f32x8(vside, vac))
+}
+
+#[inline(never)]
+pub fn scanline_x_bounds_batch_opt(
+    ys: &[f32],
+    a0: f32, a1: f32, b0: f32, b1: f32,
+    slope_ac: f32, slope_ab: f32, slope_bc: f32,
+    lo_out: &mut [f32],
+    hi_out: &mut [f32],
+)
+    requires {
+        (length lo_out.old ≡ length ys.now)
+        × (length hi_out.old ≡ length ys.now)
+    }
+    ensures len_lo { length lo_out.new ≡ length ys.now }
+    ensures len_hi { length hi_out.new ≡ length ys.now }
+    ensures elems {
+        (k : ℕ) → k < length ys.now →
+            let r = specs.scanline_x_bounds32 a0 a1 b0 b1 slope_ac slope_ab slope_bc (specs.lane_f32 ys.now k) in
+            (specs.clane_f32 lo_out.new k ≡ specs.canonicalize r.0)
+            × (specs.clane_f32 hi_out.new k ≡ specs.canonicalize r.1)
+    }
+{
+    let n = ys.len();
+    let va0 = f32x8::splat(a0);
+    let va1 = f32x8::splat(a1);
+    let vb0 = f32x8::splat(b0);
+    let vb1 = f32x8::splat(b1);
+    let vs_ac = f32x8::splat(slope_ac);
+    let vs_ab = f32x8::splat(slope_ab);
+    let vs_bc = f32x8::splat(slope_bc);
+    let mut i: usize = 0;
+    'edge_opt_main: while i + 8 <= n {
+        let vy = load_f32x8(ys, i);
+        let (vlo, vhi) = scanline_x_bounds_f32x8(va0, va1, vb0, vb1, vs_ac, vs_ab, vs_bc, vy);
+        store_f32x8(lo_out, i, vlo);
+        store_f32x8(hi_out, i, vhi);
+        i += 8;
+    }
+    'edge_opt_tail: while i < n {
+        let (lo, hi) = scanline_x_bounds_f32_scalar(
+            a0, a1, b0, b1, slope_ac, slope_ab, slope_bc, ys[i],
+        );
+        lo_out[i] = lo;
+        hi_out[i] = hi;
+        i += 1;
+    }
+}
+
+#[test]
+fn test_euc_opt_smoke()
+    panics_only_if { ⊤ }
+{
+    let wh0 = [0.5f32, 1.5, 0.25, 0.0, 0.5, 0.1, 0.9, 0.2, 0.3];
+    let wh1 = [0.5f32, 1.0, 0.25, 0.0, 0.25, 0.1, 0.9, 0.2, 0.3];
+    let wh2 = [2.0f32, 2.0, 1.0, 1.0, 1.0, 0.5, 1.0, 0.5, 1.0];
+    let mut fi = [0u32; 9];
+    let mut z = [0.0f32; 9];
+    let mut p0 = [0.0f32; 9];
+    let mut p1 = [0.0f32; 9];
+    let mut p2 = [0.0f32; 9];
+    bary_eval_batch_opt(&wh0, &wh1, &wh2, 0.25, 0.5, 0.75, &mut fi, &mut z, &mut p0, &mut p1, &mut p2);
+    assert_eq!(fi[0], 1u32);
+    assert_eq!(fi[1], 0u32);
+    assert_eq!(z[0], 1.125);
+    assert_eq!(p0[0], 0.25);
+    assert_eq!(p2[0], 0.5);
+    assert_eq!(fi[8], 1u32);
+
+    let ys = [0.0f32, 1.0, 2.5, 5.0, 7.5, 9.0, 10.0, 4.0, 6.0];
+    let mut lo = [0.0f32; 9];
+    let mut hi = [0.0f32; 9];
+    scanline_x_bounds_batch_opt(&ys, 0.0, 0.0, 10.0, 5.0, 0.0, 2.0, -2.0, &mut lo, &mut hi);
+    assert_eq!(lo[2], 0.0);
+    assert_eq!(hi[2], 5.0);
+    assert_eq!(lo[4], 0.0);
+    assert_eq!(hi[4], 5.0);
+}

@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) scalar base kernels
+//! modeling the hot scanline triangle rasterizer math of `zesterer/euc`
+//! (`src/rasterizer/triangles.rs`):
+//! - Homogeneous barycentric weight evaluation, inside-triangle coverage flag,
+//!   fused depth dot product (`dsp_core::dot3_fma32`), and perspective-correct weights.
+//! - Hoisted-slope scanline edge x-intersection bounds (`robust_min32` / `robust_max32`
+//!   matching `dsp_core::Geom::{robust_min_spec, robust_max_spec}`).
+
+use dsp_core::{add32, div32, dot3_fma32, mul32, sub32};
+
+ghost { from native.List use get_or };
+
+#[inline(always)]
+pub fn robust_min32(a: f32, b: f32) -> f32
+    ensures { result ≡ specs.robust_min_spec a b }
+{
+    if a < b { a } else { b }
+}
+
+#[inline(always)]
+pub fn robust_max32(a: f32, b: f32) -> f32
+    ensures { result ≡ specs.robust_max_spec a b }
+{
+    if a > b { a } else { b }
+}
+
+#[inline(always)]
+pub fn bary_eval_f32_scalar(
+    wh0: f32, wh1: f32, wh2: f32,
+    z0: f32, z1: f32, z2: f32,
+) -> (u32, f32, f32, f32, f32)
+    ensures {
+        let r = specs.bary_eval32 wh0 wh1 wh2 z0 z1 z2 in
+        (result.0 ≡ r.5)
+        × (specs.canonicalize result.1 ≡ r.1)
+        × (specs.canonicalize result.2 ≡ specs.canonicalize r.2)
+        × (specs.canonicalize result.3 ≡ specs.canonicalize r.3)
+        × (specs.canonicalize result.4 ≡ specs.canonicalize r.4)
+    }
+{
+    let w2 = sub32(sub32(wh2, wh0), wh1);
+    let ok = ((0.0_f32 <= wh0) & (0.0_f32 <= wh1)) & (0.0_f32 <= w2);
+    let inside: u32 = if ok { 1u32 } else { 0u32 };
+    let z = dot3_fma32(z0, z1, z2, wh0, wh1, w2);
+    let inv_w = div32(1.0_f32, wh2);
+    let pw0 = mul32(wh0, inv_w);
+    let pw1 = mul32(wh1, inv_w);
+    let pw2 = mul32(w2, inv_w);
+    (inside, z, pw0, pw1, pw2)
+}
+
+pub fn bary_eval_batch_base(
+    wh0: &[f32], wh1: &[f32], wh2: &[f32],
+    z0: f32, z1: f32, z2: f32,
+    inside_out: &mut [u32],
+    z_out: &mut [f32],
+    pw0_out: &mut [f32],
+    pw1_out: &mut [f32],
+    pw2_out: &mut [f32],
+)
+    requires {
+        (length wh1.now ≡ length wh0.now)
+        × (length wh2.now ≡ length wh0.now)
+        × (length inside_out.old ≡ length wh0.now)
+        × (length z_out.old ≡ length wh0.now)
+        × (length pw0_out.old ≡ length wh0.now)
+        × (length pw1_out.old ≡ length wh0.now)
+        × (length pw2_out.old ≡ length wh0.now)
+    }
+    ensures len_i { length inside_out.new ≡ length wh0.now }
+    ensures len_z { length z_out.new ≡ length wh0.now }
+    ensures len_p0 { length pw0_out.new ≡ length wh0.now }
+    ensures len_p1 { length pw1_out.new ≡ length wh0.now }
+    ensures len_p2 { length pw2_out.new ≡ length wh0.now }
+    ensures elems {
+        (k : ℕ) → k < length wh0.now →
+            let r = specs.bary_eval32
+                (specs.lane_f32 wh0.now k) (specs.lane_f32 wh1.now k) (specs.lane_f32 wh2.now k)
+                z0 z1 z2 in
+            (get_or inside_out.new k 0 ≡ r.5)
+            × (specs.clane_f32 z_out.new k ≡ r.1)
+            × (specs.clane_f32 pw0_out.new k ≡ specs.canonicalize r.2)
+            × (specs.clane_f32 pw1_out.new k ≡ specs.canonicalize r.3)
+            × (specs.clane_f32 pw2_out.new k ≡ specs.canonicalize r.4)
+    }
+{
+    let n = wh0.len();
+    let mut i: usize = 0;
+    'bary_base: while i < n {
+        let (flag, z, pw0, pw1, pw2) = bary_eval_f32_scalar(
+            wh0[i], wh1[i], wh2[i], z0, z1, z2,
+        );
+        inside_out[i] = flag;
+        z_out[i] = z;
+        pw0_out[i] = pw0;
+        pw1_out[i] = pw1;
+        pw2_out[i] = pw2;
+        i += 1;
+    }
+}
+
+#[inline(always)]
+pub fn scanline_x_bounds_f32_scalar(
+    a0: f32, a1: f32, b0: f32, b1: f32,
+    slope_ac: f32, slope_ab: f32, slope_bc: f32,
+    y: f32,
+) -> (f32, f32)
+    ensures {
+        let r = specs.scanline_x_bounds32 a0 a1 b0 b1 slope_ac slope_ab slope_bc y in
+        (specs.canonicalize result.0 ≡ specs.canonicalize r.0)
+        × (specs.canonicalize result.1 ≡ specs.canonicalize r.1)
+    }
+{
+    let ac = add32(a0, mul32(sub32(y, a1), slope_ac));
+    let side = if y < b1 {
+        add32(a0, mul32(sub32(y, a1), slope_ab))
+    } else {
+        add32(b0, mul32(sub32(y, b1), slope_bc))
+    };
+    (robust_min32(side, ac), robust_max32(side, ac))
+}
+
+pub fn scanline_x_bounds_batch_base(
+    ys: &[f32],
+    a0: f32, a1: f32, b0: f32, b1: f32,
+    slope_ac: f32, slope_ab: f32, slope_bc: f32,
+    lo_out: &mut [f32],
+    hi_out: &mut [f32],
+)
+    requires {
+        (length lo_out.old ≡ length ys.now)
+        × (length hi_out.old ≡ length ys.now)
+    }
+    ensures len_lo { length lo_out.new ≡ length ys.now }
+    ensures len_hi { length hi_out.new ≡ length ys.now }
+    ensures elems {
+        (k : ℕ) → k < length ys.now →
+            let r = specs.scanline_x_bounds32 a0 a1 b0 b1 slope_ac slope_ab slope_bc (specs.lane_f32 ys.now k) in
+            (specs.clane_f32 lo_out.new k ≡ specs.canonicalize r.0)
+            × (specs.clane_f32 hi_out.new k ≡ specs.canonicalize r.1)
+    }
+{
+    let n = ys.len();
+    let mut i: usize = 0;
+    'edge_base: while i < n {
+        let (lo, hi) = scanline_x_bounds_f32_scalar(
+            a0, a1, b0, b1, slope_ac, slope_ab, slope_bc, ys[i],
+        );
+        lo_out[i] = lo;
+        hi_out[i] = hi;
+        i += 1;
+    }
+}
+
+#[test]
+fn test_euc_base_smoke()
+    panics_only_if { ⊤ }
+{
+    // Interior point: wh = (0.5, 0.5, 2.0) => w2 = 1.0, z = dot((0.25, 0.5, 0.75), (0.5, 0.5, 1.0)) = 1.125
+    // inv_w = 0.5 => pw = (0.25, 0.25, 0.5)
+    let (flag, z, pw0, pw1, pw2) = bary_eval_f32_scalar(0.5, 0.5, 2.0, 0.25, 0.5, 0.75);
+    assert_eq!(flag, 1u32);
+    assert_eq!(z, 1.125);
+    assert_eq!(pw0, 0.25);
+    assert_eq!(pw1, 0.25);
+    assert_eq!(pw2, 0.5);
+
+    // Exterior point: wh = (1.5, 1.0, 2.0) => w2 = -0.5 < 0
+    let (flag2, _, _, _, _) = bary_eval_f32_scalar(1.5, 1.0, 2.0, 0.25, 0.5, 0.75);
+    assert_eq!(flag2, 0u32);
+
+    // Scanline bounds: a=(0,0), b=(10,5), c=(0,10) => slope_ac=0, slope_ab=2, slope_bc=-2
+    let (lo0, hi0) = scanline_x_bounds_f32_scalar(0.0, 0.0, 10.0, 5.0, 0.0, 2.0, -2.0, 2.5);
+    assert_eq!(lo0, 0.0);
+    assert_eq!(hi0, 5.0);
+    let (lo1, hi1) = scanline_x_bounds_f32_scalar(0.0, 0.0, 10.0, 5.0, 0.0, 2.0, -2.0, 7.5);
+    assert_eq!(lo1, 0.0);
+    assert_eq!(hi1, 5.0);
+}

@@ -1,0 +1,162 @@
+-- SPDX-License-Identifier: Apache-2.0 OR MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Dot use dot3_q
+from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32
+use Rattle.euc_base.crate.needs
+from Rattle.euc_base.specs use bary_eval32, scanline_x_bounds32
+from RattleFloats.Solve.Rat use alike, atom as qatom, ring
+from RattleIeee.Float use canonicalize
+from native.List use elements, get_or, length-set, set
+from reals.Rational.Rat use ℚ, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, auto, canon, elements, length-set)
+
+-- Exact Q algebraic identities justifying the euc rasterizer optimizations (0 axioms).
+
+-- Exact column derivatives replace finite-difference `weights_at([1000, 0]) - weights_at([0, 0])`.
+pub w_hom_col_exact_q :
+    (m0 m1 m2 x y : ℚ)
+    → ((m0 *ℚ x +ℚ m1 *ℚ y) +ℚ m2) -ℚ m2 ≡ m0 *ℚ x +ℚ m1 *ℚ y
+w_hom_col_exact_q m0 m1 m2 x y = ring (reify qatom) unfold alike in tt
+
+-- Linear barycentric stepping equals direct affine evaluation.
+pub bary_linear_step_q :
+    (orig dx dy x y : ℚ)
+    → ((orig +ℚ dy *ℚ y) +ℚ dx *ℚ x) +ℚ dx ≡ (orig +ℚ dy *ℚ y) +ℚ dx *ℚ (x +ℚ 𝟙)
+bary_linear_step_q orig dx dy x y = ring (reify qatom) unfold alike in tt
+
+-- Barycentric partition sum: wh0 + wh1 + (wh2 - wh0 - wh1) == wh2.
+pub bary_sum_unity_q : (wh0 wh1 wh2 : ℚ) → (wh0 +ℚ wh1) +ℚ ((wh2 -ℚ wh0) -ℚ wh1) ≡ wh2
+bary_sum_unity_q wh0 wh1 wh2 = ring (reify qatom) unfold alike in tt
+
+-- Incremental depth stepping matches dot product at stepped barycentrics.
+pub bary_depth_linear_q :
+    (z0 z1 z2 w0 w1 w2 d0 d1 d2 : ℚ)
+    → dot3_q z0 z1 z2 (w0 +ℚ d0) (w1 +ℚ d1) (w2 +ℚ d2)
+      ≡ dot3_q z0 z1 z2 w0 w1 w2 +ℚ dot3_q z0 z1 z2 d0 d1 d2
+bary_depth_linear_q z0 z1 z2 w0 w1 w2 d0 d1 d2 = ring (reify qatom) unfold alike in tt
+
+-- Hoisted edge slope equals original lerp slope factoring.
+pub lerp_slope_q :
+    (a0 b0 a1 y inv_dy : ℚ)
+    → a0 +ℚ ((y -ℚ a1) *ℚ inv_dy) *ℚ (b0 -ℚ a0)
+      ≡ a0 +ℚ (y -ℚ a1) *ℚ ((b0 -ℚ a0) *ℚ inv_dy)
+lerp_slope_q a0 b0 a1 y inv_dy = ring (reify qatom) unfold alike in tt
+
+-- Scalar composition proofs
+pub bary_eval_f32_scalar-returns {𝓁} : needs.bary_eval_f32_scalar-returns-goal {𝓁}
+bary_eval_f32_scalar-returns known =
+    ( grind (canon, known.sub32.ensures.value, known.sub32-w2.ensures.value)
+    , grind only (canon, known.sub32.ensures.value, known.sub32-w2.ensures.value, known.dot3_fma32-z.ensures.value)
+    , grind only (canon, known.div32-inv_w.ensures.value, known.mul32-pw0.ensures.value)
+    , grind only (canon, known.div32-inv_w.ensures.value, known.mul32-pw1.ensures.value)
+    , grind only (canon, known.sub32.ensures.value, known.sub32-w2.ensures.value, known.div32-inv_w.ensures.value, known.mul32-pw2.ensures.value)
+    )
+
+pub scanline_x_bounds_f32_scalar-returns {𝓁} : needs.scanline_x_bounds_f32_scalar-returns-goal {𝓁}
+scanline_x_bounds_f32_scalar-returns known =
+    elim known.if-y-b1.branch [
+      | inl lt_way ↦
+          ( grind only (canon, known.sub32.ensures.value, known.mul32.ensures.value, known.add32-ac.ensures.value,
+                        lt_way.if-y-b1.is, lt_way.sub32-then-y-b1.ensures.value, lt_way.mul32-then-y-b1.ensures.value,
+                        lt_way.add32-side.ensures.value, lt_way.side-is,
+                        known.robust_min32.ensures.value)
+          , grind only (canon, known.sub32.ensures.value, known.mul32.ensures.value, known.add32-ac.ensures.value,
+                        lt_way.if-y-b1.is, lt_way.sub32-then-y-b1.ensures.value, lt_way.mul32-then-y-b1.ensures.value,
+                        lt_way.add32-side.ensures.value, lt_way.side-is,
+                        known.robust_max32.ensures.value)
+          )
+      | inr ge_way ↦
+          ( grind only (canon, known.sub32.ensures.value, known.mul32.ensures.value, known.add32-ac.ensures.value,
+                        ge_way.if-y-b1.is, ge_way.sub32-else-y-b1.ensures.value, ge_way.mul32-else-y-b1.ensures.value,
+                        ge_way.add32-side-else-y-b1.ensures.value, ge_way.side-is,
+                        known.robust_min32.ensures.value)
+          , grind only (canon, known.sub32.ensures.value, known.mul32.ensures.value, known.add32-ac.ensures.value,
+                        ge_way.if-y-b1.is, ge_way.sub32-else-y-b1.ensures.value, ge_way.mul32-else-y-b1.ensures.value,
+                        ge_way.add32-side-else-y-b1.ensures.value, ge_way.side-is,
+                        known.robust_max32.ensures.value)
+          )
+    ]
+
+pub bary_eval_batch_base-bary_base-preserved {𝓁} : needs.bary_eval_batch_base-bary_base-preserved-goal {𝓁}
+bary_eval_batch_base-bary_base-preserved known =
+    let i = known.bary_base.i in
+    let prev = known.bary_base.invariant.6 in
+    let r = known.bary_eval_f32_scalar-flag.result in
+    ( omega
+    , omega (length-set known.bary_base.inside_out i r.0)
+    , omega (length-set known.bary_base.z_out i r.1)
+    , omega (length-set known.bary_base.pw0_out i r.2)
+    , omega (length-set known.bary_base.pw1_out i r.3)
+    , omega (length-set known.bary_base.pw2_out i r.4)
+    , λ k hlt.
+        let c : (k < i) ⊎ (k ≡ i) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              ( grind only (elements, p.0, lt_i)
+              , grind only (elements, p.1, lt_i)
+              , grind only (elements, p.2, lt_i)
+              , grind only (elements, p.3, lt_i)
+              , grind only (elements, p.4, lt_i)
+              )
+          | inr eq_i ↦
+              let hs = known.bary_eval_f32_scalar-flag.ensures.value in
+              let hi : get_or (set known.bary_base.inside_out i r.0) k 0 ≡ r.0 =
+                  grind only (elements, eq_i, known.bary_base.invariant.1, known.bary_base-test.is) in
+              let hz : lane_f32 (set known.bary_base.z_out i r.1) k ≡ r.1 =
+                  grind only (elements, eq_i, known.bary_base.invariant.2, known.bary_base-test.is) in
+              let hp0 : lane_f32 (set known.bary_base.pw0_out i r.2) k ≡ r.2 =
+                  grind only (elements, eq_i, known.bary_base.invariant.3, known.bary_base-test.is) in
+              let hp1 : lane_f32 (set known.bary_base.pw1_out i r.3) k ≡ r.3 =
+                  grind only (elements, eq_i, known.bary_base.invariant.4, known.bary_base-test.is) in
+              let hp2 : lane_f32 (set known.bary_base.pw2_out i r.4) k ≡ r.4 =
+                  grind only (elements, eq_i, known.bary_base.invariant.5, known.bary_base-test.is) in
+              let ew0 = elem_lane_f32 known.args.wh0.now i k known.element-wh0.value eq_i known.element-wh0.is in
+              let ew1 = elem_lane_f32 known.args.wh1.now i k known.element-wh1.value eq_i known.element-wh1.is in
+              let ew2 = elem_lane_f32 known.args.wh2.now i k known.element-wh2.value eq_i known.element-wh2.is in
+              ( grind_qf only (hi, hs.0, ew0, ew1, ew2)
+              , grind_qf only (ap canonicalize hz, hs.1, ew0, ew1, ew2)
+              , grind_qf only (ap canonicalize hp0, hs.2, ew0, ew1, ew2)
+              , grind_qf only (ap canonicalize hp1, hs.3, ew0, ew1, ew2)
+              , grind_qf only (ap canonicalize hp2, hs.4, ew0, ew1, ew2)
+              )
+        ]
+    )
+
+pub scanline_x_bounds_batch_base-edge_base-preserved {𝓁} : needs.scanline_x_bounds_batch_base-edge_base-preserved-goal {𝓁}
+scanline_x_bounds_batch_base-edge_base-preserved known =
+    let i = known.edge_base.i in
+    let prev = known.edge_base.invariant.3 in
+    let r = known.scanline_x_bounds_f32_scalar-lo.result in
+    ( omega
+    , omega (length-set known.edge_base.lo_out i r.0)
+    , omega (length-set known.edge_base.hi_out i r.1)
+    , λ k hlt.
+        let c : (k < i) ⊎ (k ≡ i) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              ( grind only (elements, p.0, lt_i)
+              , grind only (elements, p.1, lt_i)
+              )
+          | inr eq_i ↦
+              let hs = known.scanline_x_bounds_f32_scalar-lo.ensures.value in
+              let hlo : lane_f32 (set known.edge_base.lo_out i r.0) k ≡ r.0 =
+                  grind only (elements, eq_i, known.edge_base.invariant.1, known.edge_base-test.is) in
+              let hhi : lane_f32 (set known.edge_base.hi_out i r.1) k ≡ r.1 =
+                  grind only (elements, eq_i, known.edge_base.invariant.2, known.edge_base-test.is) in
+              let ey = elem_lane_f32 known.args.ys.now i k known.element-ys.value eq_i known.element-ys.is in
+              ( grind_qf only (ap canonicalize hlo, hs.0, ey)
+              , grind_qf only (ap canonicalize hhi, hs.1, ey)
+              )
+        ]
+    )
